@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Download and audit 36 months of Deriv candles for Range Break 100/200.
-
-This stage deliberately stops before strategy performance claims. It first proves
-which Deriv symbols exist and what historical candle coverage the API returns.
-"""
+"""Download and audit 36 months of Deriv candles for Range Break 100/200."""
 from __future__ import annotations
 import json, os, re, sys, time
 from datetime import datetime, timezone
@@ -12,7 +8,7 @@ import websocket
 import pandas as pd
 
 APP_ID = os.getenv("DERIV_APP_ID", "1089")
-WS_URL = f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}"
+WS_HOSTS = ("ws.derivws.com", "ws.binaryws.com")
 OUT = Path("data")
 MONTHS = 36
 GRANULARITIES = {"M5": 300, "M15": 900}
@@ -20,7 +16,21 @@ TARGETS = ("Range Break 100", "Range Break 200")
 
 class Deriv:
     def __init__(self):
-        self.ws = websocket.create_connection(WS_URL, timeout=30)
+        self.ws = None
+        errors = []
+        for host in WS_HOSTS:
+            url = f"wss://{host}/websockets/v3?app_id={APP_ID}"
+            try:
+                print(f"Connecting to Deriv endpoint: {host}", flush=True)
+                self.ws = websocket.create_connection(url, timeout=30)
+                self.host = host
+                print(f"Connected: {host}", flush=True)
+                break
+            except Exception as exc:
+                errors.append(f"{host}: {type(exc).__name__}: {exc}")
+                print(f"Connection failed: {errors[-1]}", flush=True)
+        if self.ws is None:
+            raise RuntimeError("All Deriv WebSocket endpoints failed: " + " | ".join(errors))
         self.req_id = 0
 
     def request(self, payload):
@@ -34,10 +44,11 @@ class Deriv:
                 if "error" in msg:
                     raise RuntimeError(msg["error"].get("message", str(msg["error"])))
                 return msg
-        raise TimeoutError(f"Deriv request timed out: {payload.get('active_symbols') or payload.get('ticks_history')}")
+        raise TimeoutError("Deriv request timed out")
 
     def close(self):
-        self.ws.close()
+        if self.ws:
+            self.ws.close()
 
 def norm(s):
     return re.sub(r"[^a-z0-9]+", "", s.lower())
@@ -63,25 +74,19 @@ def resolve_symbols(api):
     return resolved
 
 def download_candles(api, symbol, granularity, start_epoch, end_epoch):
-    # Deriv's candle history is paged backwards; retain every returned candle.
     chunks, cursor, seen = [], end_epoch, set()
     while cursor > start_epoch:
-        msg = api.request({
-            "ticks_history": symbol, "end": cursor, "count": 5000,
-            "style": "candles", "granularity": granularity
-        })
+        msg = api.request({"ticks_history": symbol, "end": cursor, "count": 5000,
+                           "style": "candles", "granularity": granularity})
         candles = msg.get("candles", [])
         if not candles:
             break
-        fresh = []
         for c in candles:
             epoch = int(c["epoch"])
             if start_epoch <= epoch <= end_epoch and epoch not in seen:
-                seen.add(epoch); fresh.append(c)
-        if fresh:
-            chunks.extend(fresh)
+                seen.add(epoch); chunks.append(c)
         oldest = min(int(c["epoch"]) for c in candles)
-        print(f"    fetched {len(seen):,} unique candles; oldest={datetime.fromtimestamp(oldest, timezone.utc).isoformat()}")
+        print(f"    fetched {len(seen):,} unique candles; oldest={datetime.fromtimestamp(oldest, timezone.utc).isoformat()}", flush=True)
         if oldest <= start_epoch or oldest >= cursor:
             break
         cursor = oldest - 1
@@ -102,21 +107,21 @@ def main():
     OUT.mkdir(exist_ok=True)
     manifest = {"provider": "Deriv public market-data WebSocket", "retrieved_utc": datetime.now(timezone.utc).isoformat(),
                 "requested_months": MONTHS, "requested_start_epoch": start, "requested_end_epoch": now,
-                "symbols": {}, "files": [], "status": "incomplete"}
+                "symbols": {}, "endpoint": None, "files": [], "status": "incomplete"}
     api = Deriv()
+    manifest["endpoint"] = api.host
     try:
         symbols = resolve_symbols(api)
         for label, symbol in symbols.items():
             manifest["symbols"][label] = symbol
             for tf, seconds in GRANULARITIES.items():
-                print(f"Downloading {label} ({symbol}) {tf}...")
+                print(f"Downloading {label} ({symbol}) {tf}...", flush=True)
                 df = download_candles(api, symbol, seconds, start, now)
-                safe = norm(label)
-                path = OUT / f"{safe}_{tf.lower()}.csv"
+                path = OUT / f"{norm(label)}_{tf.lower()}.csv"
                 df.to_csv(path, index=False)
                 coverage = {
-                    "label": label, "symbol": symbol, "timeframe": tf,
-                    "rows": int(len(df)), "file": str(path),
+                    "label": label, "symbol": symbol, "timeframe": tf, "rows": int(len(df)),
+                    "file": str(path),
                     "first_utc": df.iloc[0]["utc_time"].isoformat() if len(df) else None,
                     "last_utc": df.iloc[-1]["utc_time"].isoformat() if len(df) else None,
                     "expected_start_utc": datetime.fromtimestamp(start, timezone.utc).isoformat(),
@@ -127,12 +132,12 @@ def main():
                         (df["low"] > df[["open","close","high"]].min(axis=1))).sum()) if len(df) else 0
                 }
                 manifest["files"].append(coverage)
-                print("    " + json.dumps(coverage))
+                print("    " + json.dumps(coverage), flush=True)
     finally:
         api.close()
     manifest["status"] = "data_downloaded_needs_audit" if len(manifest["files"]) == 4 else "incomplete"
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    print(json.dumps(manifest, indent=2))
+    print(json.dumps(manifest, indent=2), flush=True)
     if len(manifest["files"]) != 4 or any(not x["rows"] for x in manifest["files"]):
         sys.exit("One or more datasets are missing; no backtest permitted.")
     print("DATA DOWNLOAD COMPLETE. Review manifest coverage and quality before backtesting.")
