@@ -16,4 +16,4 @@ The downloader connects to Deriv's current documented public WebSocket endpoint 
 
 No strategy profitability claim will be made without verified historical data and untouched out-of-sample results.
 
-<!-- Run trigger: Deriv historical rate-limit backoff added -->
+<!-- Run trigger: paced Deriv history fetch -->
