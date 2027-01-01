@@ -20,33 +20,67 @@ TARGETS = ("Range Break 100", "Range Break 200")
 class Deriv:
     def __init__(self):
         self.ws = None
+        self.req_id = 0
+        self.endpoint = None
+        self.connect()
+
+    def connect(self):
         errors = []
         for url in WS_ENDPOINTS:
             try:
                 print(f"Connecting to {url.split('/')[2]}...", flush=True)
-                self.ws = websocket.create_connection(url, timeout=30)
+                self.ws = websocket.create_connection(url, timeout=60)
                 self.endpoint = url
                 print(f"Connected to {url.split('/')[2]}", flush=True)
-                break
+                return
             except Exception as exc:
                 errors.append(f"{url}: {type(exc).__name__}: {exc}")
                 print(f"Connection failed: {errors[-1]}", flush=True)
-        if self.ws is None:
-            raise RuntimeError("All documented Deriv endpoints failed: " + " | ".join(errors))
-        self.req_id = 0
+        raise RuntimeError("All documented Deriv endpoints failed: " + " | ".join(errors))
+
+    def reconnect(self):
+        try:
+            if self.ws:
+                self.ws.close()
+        except Exception:
+            pass
+        self.ws = None
+        self.connect()
 
     def request(self, payload):
-        self.req_id += 1
-        payload["req_id"] = self.req_id
-        self.ws.send(json.dumps(payload))
-        deadline = time.time() + 45
-        while time.time() < deadline:
-            msg = json.loads(self.ws.recv())
-            if msg.get("req_id") == self.req_id:
-                if "error" in msg:
-                    raise RuntimeError(msg["error"].get("message", str(msg["error"])))
-                return msg
-        raise TimeoutError("Deriv request timed out")
+        last_error = None
+        for attempt in range(8):
+            self.req_id += 1
+            request = dict(payload, req_id=self.req_id)
+            try:
+                self.ws.send(json.dumps(request))
+                deadline = time.time() + 90
+                while time.time() < deadline:
+                    msg = json.loads(self.ws.recv())
+                    if msg.get("req_id") == self.req_id:
+                        if "error" in msg:
+                            message = msg["error"].get("message", str(msg["error"]))
+                            if "rate limit" in message.lower():
+                                wait = min(600, 180 * (attempt + 1))
+                                print(f"Deriv rate limit: waiting {wait}s, then reconnecting...", flush=True)
+                                time.sleep(wait)
+                                self.reconnect()
+                                last_error = RuntimeError(message)
+                                break
+                            raise RuntimeError(message)
+                        return msg
+                else:
+                    last_error = TimeoutError("Deriv request timed out")
+                    self.reconnect()
+            except websocket.WebSocketConnectionClosedException as exc:
+                last_error = exc
+                wait = min(120, 15 * (attempt + 1))
+                print(f"WebSocket closed; reconnecting in {wait}s...", flush=True)
+                time.sleep(wait)
+                self.reconnect()
+            if last_error and attempt < 7:
+                continue
+        raise RuntimeError(f"Deriv request failed after reconnect attempts: {last_error}")
 
     def close(self):
         if self.ws:
@@ -84,17 +118,20 @@ def resolve_symbols(api):
             raise RuntimeError(f"Deriv does not currently advertise exact target {target}; no substitute will be used.")
     return resolved
 
-def download_candles(api, symbol, granularity, start_epoch, end_epoch):
+def download_candles(api, symbol, granularity, start_epoch, end_epoch, checkpoint_path):
+    checkpoint_path = Path(checkpoint_path)
     chunks, cursor, seen = [], end_epoch, set()
+    if checkpoint_path.exists():
+        prior = pd.read_csv(checkpoint_path)
+        if not prior.empty:
+            chunks = prior.to_dict("records")
+            seen = set(int(x) for x in prior["epoch"])
+            print(f"    Resuming from {len(seen):,} saved candles", flush=True)
     while cursor > start_epoch:
         try:
             msg = api.request({"ticks_history": symbol, "end": str(cursor), "count": 5000,
                                "style": "candles", "granularity": granularity})
-        except RuntimeError as exc:
-            if "rate limit" in str(exc).lower():
-                print("    Historical-data rate limit reached; cooling down 65 seconds before retry...", flush=True)
-                time.sleep(65)
-                continue
+        except RuntimeError:
             raise
         candles = msg.get("candles", [])
         if not candles:
@@ -108,6 +145,8 @@ def download_candles(api, symbol, granularity, start_epoch, end_epoch):
         if oldest <= start_epoch or oldest >= cursor:
             break
         cursor = oldest - 1
+        checkpoint = pd.DataFrame(chunks).drop_duplicates("epoch").sort_values("epoch")
+        checkpoint.to_csv(checkpoint_path, index=False)
         time.sleep(2.2)
     df = pd.DataFrame(chunks)
     if df.empty:
@@ -134,8 +173,8 @@ def main():
             manifest["symbols"][label] = symbol
             for tf, seconds in GRANULARITIES.items():
                 print(f"Downloading {label} ({symbol}) {tf}...", flush=True)
-                df = download_candles(api, symbol, seconds, start, now)
                 path = OUT / f"{norm(label)}_{tf.lower()}.csv"
+                df = download_candles(api, symbol, seconds, start, now, path)
                 df.to_csv(path, index=False)
                 coverage = {
                     "label": label, "symbol": symbol, "timeframe": tf, "rows": int(len(df)),
