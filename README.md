@@ -24,3 +24,5 @@ GitHub Actions runs the data stage on pushes to `main` that change research file
 ## Important
 
 Deriv may limit historical availability or rename/discontinue symbols. The pipeline records what the API actually returns and stops on missing/ambiguous instruments. A successful download does not establish that the strategy is profitable.
+
+<!-- Research pipeline trigger: 2027-01-01 -->
