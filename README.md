@@ -4,7 +4,7 @@ Research targets: **Range Break 100** and **Range Break 200**, 36 months of hist
 
 ## Current stage
 
-The first automated stage resolves the exact live Deriv symbols, downloads historical candles through Deriv's public WebSocket API, and writes CSVs plus a coverage/quality manifest. It fails closed if a target is missing or ambiguous; it never silently substitutes another market.
+The downloader now tries Deriv's current documented public WebSocket endpoint first, then legacy public endpoints. It resolves exact instrument names and downloads candle history into CSVs with a coverage and OHLC quality manifest. It fails closed if a requested instrument is missing or ambiguous; it never silently substitutes another market.
 
 The download is not a backtest and is not evidence of profitability. Review `data/manifest.json` for actual date coverage, row counts, gaps and OHLC validity before strategy evaluation.
 
@@ -25,4 +25,4 @@ GitHub Actions runs the data stage on pushes to `main` that change research file
 
 Deriv may limit historical availability or rename/discontinue symbols. The pipeline records what the API actually returns and stops on missing/ambiguous instruments. A successful download does not establish that the strategy is profitable.
 
-<!-- Research pipeline trigger: 2027-01-01 -->
+<!-- Research pipeline trigger: 2027-01-01 current-api-endpoint -->
