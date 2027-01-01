@@ -7,8 +7,6 @@ from pathlib import Path
 import websocket
 import pandas as pd
 
-# Current Deriv API docs publish this public endpoint. Legacy endpoints are
-# retained only as fallbacks; no authentication token or trading permission is used.
 WS_ENDPOINTS = (
     "wss://api.derivws.com/trading/v1/options/ws/public",
     "wss://ws.derivws.com/websockets/v3?app_id=1089",
@@ -58,7 +56,7 @@ def norm(s):
     return re.sub(r"[^a-z0-9]+", "", s.lower())
 
 def resolve_symbols(api):
-    response = api.request({"active_symbols": "brief", "product_type": "basic"})
+    response = api.request({"active_symbols": "brief"})
     rows = response.get("active_symbols", [])
     if not rows:
         raise RuntimeError("Deriv returned no active_symbols; response=" + json.dumps(response)[:1500])
@@ -77,7 +75,6 @@ def resolve_symbols(api):
             else:
                 raise RuntimeError(f"Ambiguous Deriv symbol for {target}; refusing to guess.")
         else:
-            # Print close candidates to diagnose naming changes, but never substitute.
             candidates = [r for r in rows if "range" in norm(r.get("display_name", ""))]
             print("  Range-related symbols advertised: " + json.dumps(candidates[:30]))
             raise RuntimeError(f"Deriv does not currently advertise exact target {target}; no substitute will be used.")
