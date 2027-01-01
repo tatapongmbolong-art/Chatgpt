@@ -64,18 +64,22 @@ def resolve_symbols(api):
     print("Active-symbol lookup:")
     for target in TARGETS:
         key = norm(target)
-        matches = [r for r in rows if key in norm(r.get("display_name", "")) or key in norm(r.get("symbol", ""))]
-        print(f"  {target}: " + (", ".join(f"{m.get('display_name')} [{m.get('symbol')}]" for m in matches) if matches else "NOT FOUND"))
+        def label(row):
+            return row.get("underlying_symbol_name") or row.get("display_name") or ""
+        def symbol(row):
+            return row.get("underlying_symbol") or row.get("symbol") or ""
+        matches = [r for r in rows if key in norm(label(r)) or key in norm(symbol(r))]
+        print(f"  {target}: " + (", ".join(f"{label(m)} [{symbol(m)}]" for m in matches) if matches else "NOT FOUND"))
         if len(matches) == 1:
-            resolved[target] = matches[0]["symbol"]
+            resolved[target] = symbol(matches[0])
         elif len(matches) > 1:
-            exact = [m for m in matches if norm(m.get("display_name", "")) == key]
+            exact = [m for m in matches if norm(label(m)) in (key, key + "index")]
             if len(exact) == 1:
-                resolved[target] = exact[0]["symbol"]
+                resolved[target] = symbol(exact[0])
             else:
                 raise RuntimeError(f"Ambiguous Deriv symbol for {target}; refusing to guess.")
         else:
-            candidates = [r for r in rows if "range" in norm(r.get("display_name", ""))]
+            candidates = [r for r in rows if "range" in norm(label(r))]
             print("  Range-related symbols advertised: " + json.dumps(candidates[:30]))
             raise RuntimeError(f"Deriv does not currently advertise exact target {target}; no substitute will be used.")
     return resolved
