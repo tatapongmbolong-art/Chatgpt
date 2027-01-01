@@ -87,8 +87,15 @@ def resolve_symbols(api):
 def download_candles(api, symbol, granularity, start_epoch, end_epoch):
     chunks, cursor, seen = [], end_epoch, set()
     while cursor > start_epoch:
-        msg = api.request({"ticks_history": symbol, "end": str(cursor), "count": 5000,
-                           "style": "candles", "granularity": granularity})
+        try:
+            msg = api.request({"ticks_history": symbol, "end": str(cursor), "count": 5000,
+                               "style": "candles", "granularity": granularity})
+        except RuntimeError as exc:
+            if "rate limit" in str(exc).lower():
+                print("    Historical-data rate limit reached; cooling down 65 seconds before retry...", flush=True)
+                time.sleep(65)
+                continue
+            raise
         candles = msg.get("candles", [])
         if not candles:
             break
@@ -101,7 +108,7 @@ def download_candles(api, symbol, granularity, start_epoch, end_epoch):
         if oldest <= start_epoch or oldest >= cursor:
             break
         cursor = oldest - 1
-        time.sleep(0.35)
+        time.sleep(2.2)
     df = pd.DataFrame(chunks)
     if df.empty:
         return df
